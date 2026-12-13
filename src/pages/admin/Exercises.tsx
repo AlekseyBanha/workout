@@ -4,7 +4,7 @@ import { fill, muscleGroups, uk } from "../../i18n/uk.ts";
 import { compressExerciseImage, type CompressedImage } from "../../lib/image.ts";
 import { formatKb } from "../../lib/numbers.ts";
 import { exerciseImageUrl, supabase } from "../../lib/supabase.ts";
-import { asExercise, asList, type Exercise } from "../../lib/types.ts";
+import { asExercise, asList, exerciseColumns, type Exercise, type LogMode } from "../../lib/types.ts";
 import { useAuth } from "../../lib/auth.tsx";
 import {
   chipButton,
@@ -25,6 +25,7 @@ const exerciseSchema = z.object({
   name: z.string().trim().min(1, uk.errors.exerciseName).max(120),
   muscle_group: z.string().max(40),
   description: z.string().trim().max(2000),
+  log_mode: z.enum(["strength", "treadmill"]),
 });
 
 type PhotoDraft = CompressedImage & { url: string };
@@ -49,6 +50,7 @@ export function AdminExercisesPage() {
   const [name, setName] = useState("");
   const [muscleGroup, setMuscleGroup] = useState("");
   const [description, setDescription] = useState("");
+  const [logMode, setLogMode] = useState<LogMode>("strength");
   const [photo, setPhoto] = useState<PhotoDraft | null>(null);
   const [removePhoto, setRemovePhoto] = useState(false);
   const [fieldError, setFieldError] = useState<Record<string, string>>({});
@@ -63,7 +65,7 @@ export function AdminExercisesPage() {
     setPhase("loading");
     supabase
       .from("exercises")
-      .select("id, name, muscle_group, description, image_path, created_by, created_at")
+      .select(exerciseColumns)
       .order("name")
       .then(({ data, error }) => {
         if (!active) return;
@@ -94,6 +96,7 @@ export function AdminExercisesPage() {
     setName("");
     setMuscleGroup("");
     setDescription("");
+    setLogMode("strength");
     setPhoto(null);
     setRemovePhoto(false);
     setFieldError({});
@@ -106,6 +109,7 @@ export function AdminExercisesPage() {
     setName(exercise.name);
     setMuscleGroup(exercise.muscle_group ?? "");
     setDescription(exercise.description ?? "");
+    setLogMode(exercise.log_mode);
     setPhoto(null);
     setRemovePhoto(false);
     setFieldError({});
@@ -149,7 +153,7 @@ export function AdminExercisesPage() {
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!supabase || !profile || !editing) return;
-    const parsed = exerciseSchema.safeParse({ name, muscle_group: muscleGroup, description });
+    const parsed = exerciseSchema.safeParse({ name, muscle_group: muscleGroup, description, log_mode: logMode });
     if (!parsed.success) {
       setFieldError(issues(parsed.error));
       return;
@@ -161,14 +165,31 @@ export function AdminExercisesPage() {
       name: parsed.data.name,
       muscle_group: parsed.data.muscle_group || null,
       description: parsed.data.description || null,
+      log_mode: parsed.data.log_mode,
     };
+    if (editing !== "new" && editing.log_mode !== parsed.data.log_mode) {
+      const { count, error: countError } = await supabase
+        .from("workout_sets")
+        .select("id", { count: "exact", head: true })
+        .eq("exercise_id", editing.id);
+      if (countError) {
+        setBusy(false);
+        setFormError(uk.workout.saveError);
+        return;
+      }
+      if ((count ?? 0) > 0) {
+        setBusy(false);
+        setFormError(uk.admin.logModeLocked);
+        return;
+      }
+    }
 
     try {
       if (editing === "new") {
         const { data, error } = await supabase
           .from("exercises")
           .insert({ ...payload, created_by: profile.id })
-          .select("id, name, muscle_group, description, image_path, created_by, created_at")
+          .select(exerciseColumns)
           .single();
         if (error) throw error;
         const created = asExercise(data);
@@ -191,6 +212,11 @@ export function AdminExercisesPage() {
         }
         const { error } = await supabase.from("exercises").update({ ...payload, image_path: imagePath }).eq("id", editing.id);
         if (error) {
+          if (error.message.includes("log mode locked")) {
+            if (photo && imagePath && imagePath !== previous) await removeStoredPhoto(imagePath);
+            setFormError(uk.admin.logModeLocked);
+            return;
+          }
           if (photo && imagePath && imagePath !== previous) await removeStoredPhoto(imagePath);
           throw error;
         }
@@ -275,6 +301,7 @@ export function AdminExercisesPage() {
               <span className="min-w-0 flex-1">
                 <span className="block truncate font-medium">{exercise.name}</span>
                 <span className="block text-sm text-muted">{exercise.muscle_group ?? uk.muscles.none}</span>
+                {exercise.log_mode === "treadmill" ? <span className="block text-sm text-muted">{uk.admin.logTreadmill}</span> : null}
                 <span className="mt-2 flex gap-2">
                   <button type="button" className={chipButton} onClick={() => openEdit(exercise)}>{uk.edit}</button>
                   <button type="button" className={chipDanger} onClick={() => { setFormError(""); setDeleteTarget(exercise); }}>{uk.delete}</button>
@@ -291,6 +318,32 @@ export function AdminExercisesPage() {
             <Field label={uk.admin.exerciseName} error={fieldError.name}>
               <input className={fieldClass} value={name} onChange={(event) => setName(event.target.value)} />
             </Field>
+            <fieldset>
+              <legend className="mb-1.5 text-sm text-muted">{uk.admin.logMode}</legend>
+              <div className="flex flex-wrap gap-4">
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="log_mode"
+                    value="strength"
+                    checked={logMode === "strength"}
+                    onChange={() => setLogMode("strength")}
+                  />
+                  {uk.admin.logStrength}
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="radio"
+                    name="log_mode"
+                    value="treadmill"
+                    checked={logMode === "treadmill"}
+                    onChange={() => setLogMode("treadmill")}
+                  />
+                  {uk.admin.logTreadmill}
+                </label>
+              </div>
+              {logMode === "treadmill" ? <p className="mt-2 text-xs text-muted">{uk.admin.treadmillHint}</p> : null}
+            </fieldset>
             <Field label={uk.admin.muscle}>
               <select className={fieldClass} value={muscleGroup} onChange={(event) => setMuscleGroup(event.target.value)}>
                 <option value="">{uk.admin.musclePlaceholder}</option>

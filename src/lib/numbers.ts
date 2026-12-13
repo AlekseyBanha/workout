@@ -13,6 +13,10 @@ export function roundToHalf(value: number): number {
   return Math.round(value * 2) / 2;
 }
 
+export function roundToTenth(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
 export function isTenthStep(value: number): boolean {
   return Math.abs(value * 10 - Math.round(value * 10)) < 1e-6;
 }

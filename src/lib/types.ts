@@ -8,10 +8,16 @@ export type Profile = {
   created_at: string;
 };
 
+export type LogMode = "strength" | "treadmill";
+
+export const exerciseColumns =
+  "id, name, muscle_group, log_mode, description, image_path, created_by, created_at";
+
 export type Exercise = {
   id: string;
   name: string;
   muscle_group: string | null;
+  log_mode: LogMode;
   description: string | null;
   image_path: string | null;
   created_by: string | null;
@@ -46,16 +52,56 @@ export type BodyEntry = {
   created_at: string;
 };
 
-export type WorkoutSet = {
+type SetIdentity = {
   id: string;
   workout_id: string;
   user_id: string;
   exercise_id: string;
   set_number: number;
-  weight: number;
-  reps: number;
   created_at: string;
 };
+
+export type StrengthMetrics = {
+  kind: "strength";
+  weight: number;
+  reps: number;
+};
+
+export type TreadmillMetrics = {
+  kind: "treadmill";
+  duration_min: number;
+  speed_kmh: number;
+  incline_pct: number;
+};
+
+export type SetMetrics = StrengthMetrics | TreadmillMetrics;
+
+export type WorkoutSet = SetIdentity & SetMetrics;
+
+export function metricColumns(input: SetMetrics): {
+  weight: number | null;
+  reps: number | null;
+  duration_min: number | null;
+  speed_kmh: number | null;
+  incline_pct: number | null;
+} {
+  if (input.kind === "strength") {
+    return {
+      weight: input.weight,
+      reps: input.reps,
+      duration_min: null,
+      speed_kmh: null,
+      incline_pct: null,
+    };
+  }
+  return {
+    weight: null,
+    reps: null,
+    duration_min: input.duration_min,
+    speed_kmh: input.speed_kmh,
+    incline_pct: input.incline_pct,
+  };
+}
 
 export function asStringRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -104,11 +150,29 @@ export function asExercise(value: unknown): Exercise | null {
     id,
     name,
     muscle_group: asString(row.muscle_group),
+    log_mode: row.log_mode === "treadmill" ? "treadmill" : "strength",
     description: asString(row.description),
     image_path: asString(row.image_path),
     created_by: asString(row.created_by),
     created_at: createdAt,
   };
+}
+
+export function asSetMetrics(row: Record<string, unknown>): SetMetrics | null {
+  const duration = asNumber(row.duration_min);
+  const speed = asNumber(row.speed_kmh);
+  const incline = asNumber(row.incline_pct);
+  const weight = asNumber(row.weight);
+  const reps = asNumber(row.reps);
+  const treadmill = duration !== null || speed !== null || incline !== null;
+  const strength = weight !== null || reps !== null;
+  if (treadmill && !strength && duration !== null && speed !== null && incline !== null) {
+    return { kind: "treadmill", duration_min: duration, speed_kmh: speed, incline_pct: incline };
+  }
+  if (strength && !treadmill && weight !== null && reps !== null) {
+    return { kind: "strength", weight, reps };
+  }
+  return null;
 }
 
 export function asMeasurement(value: unknown): Measurement | null {
@@ -177,10 +241,9 @@ export function asSet(value: unknown): WorkoutSet | null {
   const userId = asString(row.user_id);
   const exerciseId = asString(row.exercise_id);
   const setNumber = asNumber(row.set_number);
-  const weight = asNumber(row.weight);
-  const reps = asNumber(row.reps);
   const createdAt = asString(row.created_at);
-  if (!id || !workoutId || !userId || !exerciseId || setNumber === null || weight === null || reps === null || !createdAt) {
+  const metrics = asSetMetrics(row);
+  if (!id || !workoutId || !userId || !exerciseId || setNumber === null || !Number.isInteger(setNumber) || !createdAt || !metrics) {
     return null;
   }
   return {
@@ -189,9 +252,8 @@ export function asSet(value: unknown): WorkoutSet | null {
     user_id: userId,
     exercise_id: exerciseId,
     set_number: setNumber,
-    weight,
-    reps,
     created_at: createdAt,
+    ...metrics,
   };
 }
 

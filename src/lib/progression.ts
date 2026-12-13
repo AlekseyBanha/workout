@@ -1,10 +1,21 @@
 import { roundToHalf } from "./numbers.ts";
 
-export type SetSnapshot = {
+export type StrengthSnapshot = {
+  kind: "strength";
   set_number: number;
   weight: number;
   reps: number;
 };
+
+export type TreadmillSnapshot = {
+  kind: "treadmill";
+  set_number: number;
+  duration_min: number;
+  speed_kmh: number;
+  incline_pct: number;
+};
+
+export type SetSnapshot = StrengthSnapshot | TreadmillSnapshot;
 
 export type HistorySet = SetSnapshot & {
   exercise_id: string;
@@ -59,7 +70,23 @@ export function previousSessionSets(rows: HistorySet[], exerciseId: string, curr
   return candidates
     .filter((row) => row.workout_id === latest.workout_id)
     .sort((a, b) => a.set_number - b.set_number)
-    .map(({ set_number, weight, reps }) => ({ set_number, weight, reps }));
+    .map((row) => {
+      if (row.kind === "treadmill") {
+        return {
+          kind: "treadmill" as const,
+          set_number: row.set_number,
+          duration_min: row.duration_min,
+          speed_kmh: row.speed_kmh,
+          incline_pct: row.incline_pct,
+        };
+      }
+      return {
+        kind: "strength" as const,
+        set_number: row.set_number,
+        weight: row.weight,
+        reps: row.reps,
+      };
+    });
 }
 
 export function previousSetFor(previous: SetSnapshot[], setNumber: number): SetSnapshot | null {
@@ -68,9 +95,8 @@ export function previousSetFor(previous: SetSnapshot[], setNumber: number): SetS
   return sorted.find((set) => set.set_number === setNumber) ?? sorted[sorted.length - 1] ?? null;
 }
 
-export function prefillForNextSet(previous: SetSnapshot[], nextSetNumber: number): { weight: number; reps: number } | null {
-  const match = previousSetFor(previous, nextSetNumber);
-  return match ? { weight: match.weight, reps: match.reps } : null;
+export function prefillForNextSet(previous: SetSnapshot[], nextSetNumber: number): SetSnapshot | null {
+  return previousSetFor(previous, nextSetNumber);
 }
 
 export function suggestProgression(
@@ -79,7 +105,7 @@ export function suggestProgression(
   settings: ProgressionSettings,
 ): ProgressionSuggestion | null {
   const match = previousSetFor(previous, nextSetNumber);
-  if (!match || match.weight < 0 || match.reps <= 0) return null;
+  if (!match || match.kind !== "strength" || match.weight < 0 || match.reps <= 0) return null;
 
   const room = settings.repMax - match.reps;
   if (room >= 1) {

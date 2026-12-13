@@ -10,6 +10,7 @@ export type ProgressSet = {
   workoutId: string;
   performedAt: string;
   workoutCreatedAt: string;
+  kind: "strength" | "treadmill";
   weight: number;
   reps: number;
 };
@@ -89,7 +90,7 @@ export function setsInRange(sets: ProgressSet[], from: string, to: string): Prog
 }
 
 function setTonnage(set: ProgressSet): number {
-  if (set.weight <= 0 || set.reps <= 0) return 0;
+  if (set.kind !== "strength" || set.weight <= 0 || set.reps <= 0) return 0;
   return set.weight * set.reps;
 }
 
@@ -153,7 +154,9 @@ function heavierSet(a: ProgressSet, b: ProgressSet): ProgressSet {
   return a;
 }
 
-export function exerciseProgress(current: ProgressSet[], previous: ProgressSet[]): ExerciseProgress[] {
+export function exerciseProgress(currentInput: ProgressSet[], previousInput: ProgressSet[]): ExerciseProgress[] {
+  const current = currentInput.filter((set) => set.kind === "strength");
+  const previous = previousInput.filter((set) => set.kind === "strength");
   const byExercise = new Map<string, ProgressSet[]>();
   for (const set of current) {
     const list = byExercise.get(set.exerciseId);

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { muscleGroups, uk } from "../i18n/uk.ts";
 import { exerciseImageUrl, supabase } from "../lib/supabase.ts";
-import { asExercise, asList, type Exercise } from "../lib/types.ts";
+import { asExercise, asList, exerciseColumns, type Exercise } from "../lib/types.ts";
 import { EmptyState, ErrorState, ExerciseThumb, Loading, fieldClass, useTitle } from "../components/ui.tsx";
 
 export function ExercisesPage() {
@@ -19,7 +19,7 @@ export function ExercisesPage() {
     setPhase("loading");
     supabase
       .from("exercises")
-      .select("id, name, muscle_group, description, image_path, created_by, created_at")
+      .select(exerciseColumns)
       .order("name")
       .then(({ data, error }) => {
         if (!active) return;

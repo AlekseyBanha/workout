@@ -7,7 +7,8 @@ import { previousSessionSets, type HistorySet, type ProgressionSettings } from "
 import { repeatWorkout } from "../../lib/repeat-workout.ts";
 import { loadProgressionSettings, saveProgressionSettings } from "../../lib/settings.ts";
 import { supabase } from "../../lib/supabase.ts";
-import { asExercise, asList, asSet, asStringRecord, asWorkout, type Exercise, type Workout, type WorkoutSet } from "../../lib/types.ts";
+import { asWeightEntries, BODY_WEIGHT_ID, weightOnOrBefore, type WeightEntry } from "../../lib/treadmill.ts";
+import { asExercise, asList, asSet, asSetMetrics, asStringRecord, asWorkout, exerciseColumns, metricColumns, type Exercise, type SetMetrics, type Workout, type WorkoutSet } from "../../lib/types.ts";
 import { BackButton, ConfirmDialog, dangerOutline, ErrorState, fieldClass, Loading, secondaryButton, useTitle } from "../ui.tsx";
 import { ExerciseBlock } from "./ExerciseBlock.tsx";
 import { ExercisePicker } from "./ExercisePicker.tsx";
@@ -125,14 +126,13 @@ function parseHistory(value: unknown): HistorySet[] {
     if (!record) return [];
     const exerciseId = typeof record.exercise_id === "string" ? record.exercise_id : null;
     const workoutId = typeof record.workout_id === "string" ? record.workout_id : null;
-    const weight = Number(record.weight);
-    const reps = Number(record.reps);
     const setNumber = Number(record.set_number);
+    const metrics = asSetMetrics(record);
     const embedded = Array.isArray(record.workouts) ? record.workouts[0] : record.workouts;
     const workout = asStringRecord(embedded);
     const performed = workout && typeof workout.performed_at === "string" ? workout.performed_at : null;
     const created = workout && typeof workout.created_at === "string" ? workout.created_at : null;
-    if (!exerciseId || !workoutId || !performed || !created || !Number.isFinite(weight) || !Number.isFinite(reps) || !Number.isFinite(setNumber)) {
+    if (!exerciseId || !workoutId || !performed || !created || !metrics || !Number.isInteger(setNumber) || setNumber <= 0) {
       return [];
     }
     return [{
@@ -140,9 +140,8 @@ function parseHistory(value: unknown): HistorySet[] {
       workout_id: workoutId,
       performed_at: performed,
       workout_created_at: created,
-      weight,
-      reps,
       set_number: setNumber,
+      ...metrics,
     }];
   });
 }
@@ -169,6 +168,7 @@ export function WorkoutEditor({ id }: { id: string }) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [settings, setSettings] = useState<ProgressionSettings>(loadProgressionSettings);
   const [settingsError, setSettingsError] = useState("");
+  const [weights, setWeights] = useState<WeightEntry[]>([]);
   const [restUntil, setRestUntil] = useState<number | null>(null);
   const [writes, setWrites] = useState(0);
   const setsRef = useRef<WorkoutSet[]>([]);
@@ -208,7 +208,7 @@ export function WorkoutEditor({ id }: { id: string }) {
 
       const setsRes = await client
         .from("workout_sets")
-        .select("id, workout_id, user_id, exercise_id, set_number, weight, reps, created_at")
+        .select("id, workout_id, user_id, exercise_id, set_number, weight, reps, duration_min, speed_kmh, incline_pct, created_at")
         .eq("workout_id", id)
         .order("set_number");
       if (!active) return;
@@ -219,19 +219,20 @@ export function WorkoutEditor({ id }: { id: string }) {
 
       const nextSets = asList(setsRes.data, asSet);
       const ids = [...new Set(nextSets.map((set) => set.exercise_id))];
-      const [exerciseRes, historyRes, catalogRes] = await Promise.all([
+      const [exerciseRes, historyRes, catalogRes, weightRes] = await Promise.all([
         ids.length
-          ? client.from("exercises").select("id, name, muscle_group, description, image_path, created_by, created_at").in("id", ids)
+          ? client.from("exercises").select(exerciseColumns).in("id", ids)
           : Promise.resolve({ data: [], error: null }),
         ids.length
           ? client
             .from("workout_sets")
-            .select("exercise_id, weight, reps, set_number, workout_id, workouts!inner(performed_at, created_at)")
+            .select("exercise_id, weight, reps, duration_min, speed_kmh, incline_pct, set_number, workout_id, workouts!inner(performed_at, created_at)")
             .eq("user_id", current.user_id)
             .in("exercise_id", ids)
             .neq("workout_id", id)
           : Promise.resolve({ data: [], error: null }),
-        client.from("exercises").select("id, name, muscle_group, description, image_path, created_by, created_at").order("name"),
+        client.from("exercises").select(exerciseColumns).order("name"),
+        client.from("body_entries").select("measured_at, created_at, value").eq("user_id", current.user_id).eq("measurement_id", BODY_WEIGHT_ID),
       ]);
       if (!active) return;
       if (exerciseRes.error || historyRes.error || catalogRes.error) {
@@ -250,6 +251,7 @@ export function WorkoutEditor({ id }: { id: string }) {
       setExercises(asList(exerciseRes.data, asExercise));
       setCatalog(catalogList);
       setHistory((existing) => mergeHistory(existing, parseHistory(historyRes.data), ids));
+      setWeights(weightRes.error ? [] : asWeightEntries(weightRes.data));
       setPending((existing) => {
         const next = mergePending(existing, readPending(id), catalogList);
         pendingRef.current = next;
@@ -294,7 +296,7 @@ export function WorkoutEditor({ id }: { id: string }) {
     if (!supabase || !workout) return;
     const { data, error: historyError } = await supabase
       .from("workout_sets")
-      .select("exercise_id, weight, reps, set_number, workout_id, workouts!inner(performed_at, created_at)")
+            .select("exercise_id, weight, reps, duration_min, speed_kmh, incline_pct, set_number, workout_id, workouts!inner(performed_at, created_at)")
       .eq("user_id", workout.user_id)
       .eq("exercise_id", exerciseId)
       .neq("workout_id", workout.id);
@@ -332,7 +334,28 @@ export function WorkoutEditor({ id }: { id: string }) {
     replaceSets([...setsRef.current, ...missing]);
   }
 
-  async function addSet(exerciseId: string, weight: number, reps: number) {
+  function sameMetrics(set: WorkoutSet, input: SetMetrics): boolean {
+    if (set.kind === "strength" && input.kind === "strength") {
+      return set.weight === input.weight && set.reps === input.reps;
+    }
+    if (set.kind === "treadmill" && input.kind === "treadmill") {
+      return set.duration_min === input.duration_min && set.speed_kmh === input.speed_kmh && set.incline_pct === input.incline_pct;
+    }
+    return false;
+  }
+
+  function withMetrics(set: WorkoutSet, input: SetMetrics): WorkoutSet | null {
+    if (set.kind !== input.kind) return null;
+    if (set.kind === "strength" && input.kind === "strength") {
+      return { ...set, weight: input.weight, reps: input.reps };
+    }
+    if (set.kind === "treadmill" && input.kind === "treadmill") {
+      return { ...set, duration_min: input.duration_min, speed_kmh: input.speed_kmh, incline_pct: input.incline_pct };
+    }
+    return null;
+  }
+
+  async function addSet(exerciseId: string, input: SetMetrics) {
     if (!supabase || !profile || !workout) return false;
     const client = supabase;
     const userId = profile.id;
@@ -344,14 +367,13 @@ export function WorkoutEditor({ id }: { id: string }) {
       user_id: userId,
       exercise_id: exerciseId,
       set_number: nextSetNumber(exerciseId),
-      weight,
-      reps,
       created_at: new Date().toISOString(),
+      ...input,
     };
     replaceSets([...setsRef.current, created]);
     const generation = restGen.current + 1;
     restGen.current = generation;
-    setRestUntil(Date.now() + REST_MS);
+    if (input.kind === "strength") setRestUntil(Date.now() + REST_MS);
     return enqueue(created.id, async () => {
       try {
         if (removedRef.current.has(created.id)) return true;
@@ -362,8 +384,7 @@ export function WorkoutEditor({ id }: { id: string }) {
           user_id: latest.user_id,
           exercise_id: latest.exercise_id,
           set_number: latest.set_number,
-          weight: latest.weight,
-          reps: latest.reps,
+          ...metricColumns(latest),
         });
         if (removedRef.current.has(created.id)) return true;
         if (!insertError) return true;
@@ -372,7 +393,7 @@ export function WorkoutEditor({ id }: { id: string }) {
       }
       if (removedRef.current.has(created.id)) return true;
       replaceSets(setsRef.current.filter((set) => set.id !== created.id));
-      if (restGen.current === generation) {
+      if (input.kind === "strength" && restGen.current === generation) {
         setRestUntil(null);
         cancelLockScreenArm();
       }
@@ -381,17 +402,19 @@ export function WorkoutEditor({ id }: { id: string }) {
     });
   }
 
-  async function updateSet(set: WorkoutSet, weight: number, reps: number) {
-    if (!supabase) return false;
+  async function updateSet(set: WorkoutSet, input: SetMetrics) {
+    if (!supabase || set.kind !== input.kind) return false;
     const client = supabase;
     setError("");
     const previous = setsRef.current.find((item) => item.id === set.id) ?? set;
-    replaceSets(setsRef.current.map((item) => item.id === set.id ? { ...item, weight, reps } : item));
+    const next = withMetrics(previous, input);
+    if (!next) return false;
+    replaceSets(setsRef.current.map((item) => item.id === set.id ? next : item));
     return enqueue(set.id, async () => {
       let failed = false;
       try {
         if (removedRef.current.has(set.id)) return false;
-        const { error: updateError } = await client.from("workout_sets").update({ weight, reps }).eq("id", set.id);
+        const { error: updateError } = await client.from("workout_sets").update(metricColumns(input)).eq("id", set.id);
         if (removedRef.current.has(set.id)) return false;
         failed = updateError !== null;
       } catch {
@@ -399,7 +422,7 @@ export function WorkoutEditor({ id }: { id: string }) {
       }
       if (!failed) return true;
       const current = setsRef.current.find((item) => item.id === set.id);
-      if (current && current.weight === weight && current.reps === reps) {
+      if (current && sameMetrics(current, input)) {
         replaceSets(setsRef.current.map((item) => item.id === set.id ? previous : item));
       }
       setError(uk.workout.saveError);
@@ -465,6 +488,29 @@ export function WorkoutEditor({ id }: { id: string }) {
       setPending(pendingRef.current);
     }
     setError(uk.workout.saveError);
+  }
+
+  async function saveBodyWeight(value: number) {
+    if (!supabase || !profile || !workout) return false;
+    const measuredAt = workout.performed_at;
+    const { error: saveError } = await supabase.from("body_entries").upsert(
+      {
+        user_id: profile.id,
+        measurement_id: BODY_WEIGHT_ID,
+        measured_at: measuredAt,
+        value,
+      },
+      { onConflict: "user_id,measurement_id,measured_at" },
+    );
+    if (saveError) {
+      setError(uk.workout.saveError);
+      return false;
+    }
+    setWeights((current) => [
+      ...current.filter((entry) => entry.measured_at !== measuredAt),
+      { measured_at: measuredAt, created_at: new Date().toISOString(), value },
+    ]);
+    return true;
   }
 
   async function changeDate(performedAt: string) {
@@ -566,7 +612,9 @@ export function WorkoutEditor({ id }: { id: string }) {
           previous={block.previous}
           settings={settings}
           busy={busy}
-          onAdd={(weight, reps) => addSet(block.exercise.id, weight, reps)}
+          bodyWeightKg={weightOnOrBefore(weights, workout.performed_at)}
+          onSaveWeight={saveBodyWeight}
+          onAdd={(input) => addSet(block.exercise.id, input)}
           onUpdate={updateSet}
           onDelete={deleteSet}
           onRemove={() => setRemoveTarget(block.exercise)}

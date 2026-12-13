@@ -1,12 +1,10 @@
 import { todayISO } from "./dates.ts";
 import { supabase } from "./supabase.ts";
-import { asStringRecord } from "./types.ts";
+import { asSetMetrics, asStringRecord, metricColumns, type SetMetrics } from "./types.ts";
 
-type CopySet = {
+type CopySet = SetMetrics & {
   exercise_id: string;
   set_number: number;
-  weight: number;
-  reps: number;
   created_at: string;
 };
 
@@ -24,16 +22,15 @@ function asCopySet(value: unknown): CopySet | null {
   const row = asStringRecord(value);
   if (!row || typeof row.exercise_id !== "string") return null;
   const setNumber = finiteNumber(row.set_number);
-  const weight = finiteNumber(row.weight);
-  const reps = finiteNumber(row.reps);
-  if (setNumber === null || weight === null || reps === null) return null;
-  if (!Number.isInteger(setNumber) || setNumber <= 0 || weight < 0 || !Number.isInteger(reps) || reps <= 0) return null;
+  const metrics = asSetMetrics(row);
+  if (setNumber === null || metrics === null) return null;
+  if (!Number.isInteger(setNumber) || setNumber <= 0) return null;
+  if (metrics.kind === "strength" && (!Number.isInteger(metrics.reps) || metrics.reps <= 0 || metrics.weight < 0)) return null;
   return {
     exercise_id: row.exercise_id,
     set_number: setNumber,
-    weight,
-    reps,
     created_at: typeof row.created_at === "string" ? row.created_at : "",
+    ...metrics,
   };
 }
 
@@ -72,8 +69,7 @@ async function copySets(userId: string, title: string | null, sets: CopySet[]): 
       user_id: userId,
       exercise_id: set.exercise_id,
       set_number: set.set_number,
-      weight: set.weight,
-      reps: set.reps,
+      ...metricColumns(set),
     })));
     if (inserted.error) {
       await supabase.from("workouts").delete().eq("id", createdRow.id);
@@ -99,7 +95,7 @@ export async function repeatWorkout(userId: string, sourceId: string): Promise<R
   if (!supabase) return { ok: false, reason: "config" };
   const source = await supabase
     .from("workouts")
-    .select("id, title, workout_sets(exercise_id, set_number, weight, reps, created_at)")
+    .select("id, title, workout_sets(exercise_id, set_number, weight, reps, duration_min, speed_kmh, incline_pct, created_at)")
     .eq("id", sourceId)
     .eq("user_id", userId)
     .maybeSingle();
@@ -113,7 +109,7 @@ export async function repeatLatestWorkout(userId: string): Promise<RepeatResult>
   if (!supabase) return { ok: false, reason: "config" };
   const source = await supabase
     .from("workouts")
-    .select("id, title, workout_sets!inner(exercise_id, set_number, weight, reps, created_at)")
+    .select("id, title, workout_sets!inner(exercise_id, set_number, weight, reps, duration_min, speed_kmh, incline_pct, created_at)")
     .eq("user_id", userId)
     .order("performed_at", { ascending: false })
     .order("created_at", { ascending: false })

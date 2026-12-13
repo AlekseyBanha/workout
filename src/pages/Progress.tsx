@@ -37,7 +37,7 @@ function embeddedRecord(value: unknown): Record<string, unknown> | null {
 
 function parseSets(value: unknown): ProgressSet[] {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((row) => {
+  return value.flatMap((row): ProgressSet[] => {
     const record = asStringRecord(row);
     if (!record) return [];
     const exerciseId = typeof record.exercise_id === "string" ? record.exercise_id : null;
@@ -52,8 +52,17 @@ function parseSets(value: unknown): ProgressSet[] {
       : null;
     const performedAt = workout && typeof workout.performed_at === "string" ? workout.performed_at : null;
     const workoutCreatedAt = workout && typeof workout.created_at === "string" ? workout.created_at : null;
-    if (!exerciseId || !workoutId || !name || !performedAt || !workoutCreatedAt || weight === null || reps === null) return [];
-    return [{ exerciseId, name, muscle, workoutId, performedAt, workoutCreatedAt, weight, reps }];
+    const logMode = exercise && exercise.log_mode === "treadmill" ? "treadmill" : "strength";
+    if (!exerciseId || !workoutId || !name || !performedAt || !workoutCreatedAt) return [];
+    if (logMode === "treadmill") {
+      const duration = finiteNumber(record.duration_min);
+      const speed = finiteNumber(record.speed_kmh);
+      const incline = finiteNumber(record.incline_pct);
+      if (duration === null || speed === null || incline === null) return [];
+      return [{ exerciseId, name, muscle, workoutId, performedAt, workoutCreatedAt, kind: "treadmill", weight: 0, reps: 0 }];
+    }
+    if (weight === null || reps === null) return [];
+    return [{ exerciseId, name, muscle, workoutId, performedAt, workoutCreatedAt, kind: "strength", weight, reps }];
   });
 }
 
@@ -64,7 +73,7 @@ async function loadSets(muscle: string): Promise<ProgressSet[]> {
   for (let from = 0; ; from += pageSize) {
     const { data, error } = await supabase
       .from("workout_sets")
-      .select("id, weight, reps, exercise_id, workout_id, exercises!inner(name, muscle_group), workouts!inner(performed_at, created_at)")
+      .select("id, weight, reps, duration_min, speed_kmh, incline_pct, exercise_id, workout_id, exercises!inner(name, muscle_group, log_mode), workouts!inner(performed_at, created_at)")
       .eq("exercises.muscle_group", muscle)
       .order("id", { ascending: true })
       .range(from, from + pageSize - 1);
@@ -166,7 +175,8 @@ export function ProgressPage() {
   const points = useMemo(() => tonnageByWeek(currentSets, range.from, range.to), [currentSets, range]);
   const exercises = useMemo(() => exerciseProgress(currentSets, previousSets), [currentSets, previousSets]);
   const showChart = points.some((point) => point.tonnage > 0);
-  const hasBodyweight = currentSets.some((set) => set.weight <= 0);
+  const hasBodyweight = currentSets.some((set) => set.kind === "strength" && set.weight <= 0);
+  const treadmillInPeriod = currentSets.some((set) => set.kind === "treadmill");
 
   const stats = [
     {
@@ -266,9 +276,11 @@ export function ProgressPage() {
           </section>
           <section className="space-y-3">
             <h2 className="text-lg font-semibold">{uk.progress.strength}</h2>
-            <p className="text-sm text-muted">{uk.progress.oneRmHint}</p>
+            {exercises.length > 0 ? <p className="text-sm text-muted">{uk.progress.oneRmHint}</p> : null}
             {exercises.length === 0 ? (
-              <p className="text-sm text-muted">{sets.length === 0 ? uk.progress.noExercises : uk.progress.emptyPeriod}</p>
+              <p className="text-sm text-muted">
+                {treadmillInPeriod ? uk.progress.treadmillHint : sets.length === 0 ? uk.progress.noExercises : uk.progress.emptyPeriod}
+              </p>
             ) : (
               <ul className="space-y-2">
                 {exercises.map((row) => (

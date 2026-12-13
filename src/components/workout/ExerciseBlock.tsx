@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { fill, uk } from "../../i18n/uk.ts";
 import { formatWeight, isHalfStep, parseDecimal } from "../../lib/numbers.ts";
 import {
@@ -8,10 +8,14 @@ import {
   type ProgressionSettings,
   type ProgressionSuggestion,
   type SetSnapshot,
+  type StrengthSnapshot,
+  type TreadmillSnapshot,
 } from "../../lib/progression.ts";
-import type { Exercise, WorkoutSet } from "../../lib/types.ts";
+import type { Exercise, SetMetrics, WorkoutSet } from "../../lib/types.ts";
 import { armLockScreenRest, cancelLockScreenArm } from "../../lib/lock-screen-rest.ts";
-import { chipButton, chipDanger, ConfirmDialog, fieldClass, numberClass, primaryButton } from "../ui.tsx";
+import { chipButton, chipDanger, ConfirmDialog, fieldClass, primaryButton } from "../ui.tsx";
+import { NumberStepper } from "./NumberStepper.tsx";
+import { TreadmillBlock } from "./TreadmillBlock.tsx";
 
 type Draft = { weight: string; reps: string };
 
@@ -25,7 +29,65 @@ function draftMatches(draft: Draft, suggestion: ProgressionSuggestion): boolean 
   return weight === suggestion.weight && reps === suggestion.reps;
 }
 
+type StrengthSet = Extract<WorkoutSet, { kind: "strength" }>;
+
 export function ExerciseBlock({
+  exercise,
+  sets,
+  previous,
+  settings,
+  busy,
+  bodyWeightKg,
+  onSaveWeight,
+  onAdd,
+  onUpdate,
+  onDelete,
+  onRemove,
+}: {
+  exercise: Exercise;
+  sets: WorkoutSet[];
+  previous: SetSnapshot[];
+  settings: ProgressionSettings;
+  busy: boolean;
+  bodyWeightKg: number | null;
+  onSaveWeight: (value: number) => Promise<boolean>;
+  onAdd: (input: SetMetrics) => Promise<boolean>;
+  onUpdate: (set: WorkoutSet, input: SetMetrics) => Promise<boolean>;
+  onDelete: (set: WorkoutSet) => Promise<void>;
+  onRemove: () => void;
+}) {
+  if (exercise.log_mode === "treadmill") {
+    return (
+      <TreadmillBlock
+        exercise={exercise}
+        sets={sets.filter((set): set is Extract<WorkoutSet, { kind: "treadmill" }> => set.kind === "treadmill")}
+        previous={previous.filter((set): set is TreadmillSnapshot => set.kind === "treadmill")}
+        busy={busy}
+        bodyWeightKg={bodyWeightKg}
+        onSaveWeight={onSaveWeight}
+        onAdd={onAdd}
+        onUpdate={onUpdate}
+        onDelete={onDelete}
+        onRemove={onRemove}
+      />
+    );
+  }
+  return (
+    <StrengthBlock
+      exercise={exercise}
+      sets={sets.filter((set): set is StrengthSet => set.kind === "strength")}
+      previous={previous.filter((set): set is StrengthSnapshot => set.kind === "strength")}
+      settings={settings}
+      busy={busy}
+      onAdd={onAdd}
+      onUpdate={onUpdate}
+      onDelete={onDelete}
+      onRemove={onRemove}
+    />
+  );
+}
+
+function StrengthBlock({
   exercise,
   sets,
   previous,
@@ -37,15 +99,17 @@ export function ExerciseBlock({
   onRemove,
 }: {
   exercise: Exercise;
-  sets: WorkoutSet[];
-  previous: SetSnapshot[];
+  sets: StrengthSet[];
+  previous: StrengthSnapshot[];
   settings: ProgressionSettings;
   busy: boolean;
-  onAdd: (weight: number, reps: number) => Promise<boolean>;
-  onUpdate: (set: WorkoutSet, weight: number, reps: number) => Promise<boolean>;
+  onAdd: (input: SetMetrics) => Promise<boolean>;
+  onUpdate: (set: WorkoutSet, input: SetMetrics) => Promise<boolean>;
   onDelete: (set: WorkoutSet) => Promise<void>;
   onRemove: () => void;
 }) {
+  const titleId = useId();
+  const errorId = useId();
   const nextNumber = (sets[sets.length - 1]?.set_number ?? 0) + 1;
   const [draft, setDraft] = useState<Draft>({ weight: "", reps: "" });
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -60,7 +124,7 @@ export function ExerciseBlock({
   useEffect(() => {
     if (seeded.current) return;
     const prefill = prefillForNextSet(previous, nextNumber);
-    if (!prefill) return;
+    if (!prefill || prefill.kind !== "strength") return;
     seeded.current = true;
     setDraft((current) => (current.weight || current.reps ? current : draftFrom(prefill.weight, prefill.reps)));
   }, [previous, nextNumber]);
@@ -106,13 +170,13 @@ export function ExerciseBlock({
     if (!parsed) return;
     const snapshot = draft;
     const following = prefillForNextSet(previous, nextNumber + 1);
-    const nextDraft = following ? draftFrom(following.weight, following.reps) : { weight: "", reps: "" };
+    const nextDraft = following && following.kind === "strength" ? draftFrom(following.weight, following.reps) : { weight: "", reps: "" };
     setDraft(nextDraft);
     setAdding(true);
     armLockScreenRest();
     let ok = false;
     try {
-      ok = await onAdd(parsed.weight, parsed.reps);
+      ok = await onAdd({ kind: "strength", weight: parsed.weight, reps: parsed.reps });
     } finally {
       setAdding(false);
     }
@@ -125,7 +189,7 @@ export function ExerciseBlock({
     <section className="rounded-3xl border border-line bg-panel p-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-lg font-semibold">{exercise.name}</h3>
+          <h3 id={titleId} className="text-lg font-semibold">{exercise.name}</h3>
           {exercise.muscle_group ? <p className="text-sm text-muted">{exercise.muscle_group}</p> : null}
         </div>
         <button type="button" className={`${chipDanger} shrink-0 whitespace-nowrap`} onClick={onRemove}>
@@ -211,7 +275,7 @@ export function ExerciseBlock({
                     const parsed = readDraft(editDraft);
                     if (!parsed || savingEdit) return;
                     setSavingEdit(true);
-                    void onUpdate(set, parsed.weight, parsed.reps).then((ok) => {
+                    void onUpdate(set, { kind: "strength", weight: parsed.weight, reps: parsed.reps }).then((ok) => {
                       if (ok) setEditingId((current) => current === set.id ? null : current);
                     }).finally(() => setSavingEdit(false));
                   }}
@@ -247,28 +311,37 @@ export function ExerciseBlock({
         ))}
       </ul>
 
-      <div className="mt-4 grid grid-cols-2 gap-3">
-        <NumberStepper
-          label={uk.workout.weight}
-          value={draft.weight}
-          step={0.5}
-          min={0}
-          pulse={pulse > 0}
-          onChange={(weight) => setDraft((current) => ({ ...current, weight }))}
-        />
-        <NumberStepper
-          label={uk.workout.reps}
-          value={draft.reps}
-          step={1}
-          integer
-          pulse={pulse > 0}
-          onChange={(reps) => setDraft((current) => ({ ...current, reps }))}
-        />
-      </div>
-      {error ? <p className="mt-2 text-sm text-danger">{error}</p> : null}
-      <button type="button" className={`${primaryButton} mt-3`} disabled={busy || adding} onClick={() => void addSet()}>
-        {adding ? uk.saving : uk.workout.addSet}
-      </button>
+      <form className="mt-4" aria-labelledby={titleId} onSubmit={(event: FormEvent) => { event.preventDefault(); void addSet(); }}>
+        <div className="grid grid-cols-2 gap-3">
+          <NumberStepper
+            label={uk.workout.weight}
+            name="weight"
+            value={draft.weight}
+            step={0.5}
+            min={0}
+            pulse={pulse > 0}
+            invalid={Boolean(error)}
+            describedBy={error ? errorId : undefined}
+            onChange={(weight) => setDraft((current) => ({ ...current, weight }))}
+          />
+          <NumberStepper
+            label={uk.workout.reps}
+            name="reps"
+            value={draft.reps}
+            step={1}
+            integer
+            pulse={pulse > 0}
+            enterKeyHint="done"
+            invalid={Boolean(error)}
+            describedBy={error ? errorId : undefined}
+            onChange={(reps) => setDraft((current) => ({ ...current, reps }))}
+          />
+        </div>
+        {error ? <p id={errorId} role="alert" className="mt-2 text-sm text-danger">{error}</p> : null}
+        <button type="submit" className={`${primaryButton} mt-3`} disabled={busy || adding}>
+          {adding ? uk.saving : uk.workout.addSet}
+        </button>
+      </form>
       {setToDelete ? (
         <ConfirmDialog
           body={uk.workout.deleteSetConfirm}
@@ -283,50 +356,5 @@ export function ExerciseBlock({
         />
       ) : null}
     </section>
-  );
-}
-
-function NumberStepper({
-  label,
-  value,
-  step,
-  min = step,
-  integer = false,
-  pulse = false,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  step: number;
-  min?: number;
-  integer?: boolean;
-  pulse?: boolean;
-  onChange: (value: string) => void;
-}) {
-  function bump(direction: number) {
-    const current = parseDecimal(value) ?? 0;
-    const next = Math.max(min, current + direction * step);
-    onChange(integer ? String(Math.round(next)) : formatWeight(next));
-  }
-
-  return (
-    <div>
-      <span className="mb-1.5 block text-sm text-muted">{label}</span>
-      <div className="grid grid-cols-[3rem_1fr_3rem] gap-2">
-        <button type="button" className="h-16 rounded-2xl border border-line text-2xl" aria-label={uk.workout.decrease} onClick={() => bump(-1)}>
-          −
-        </button>
-        <input
-          className={`${numberClass}${pulse ? " ring-2 ring-lime" : ""}`}
-          inputMode={integer ? "numeric" : "decimal"}
-          aria-label={label}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-        />
-        <button type="button" className="h-16 rounded-2xl border border-line text-2xl" aria-label={uk.workout.increase} onClick={() => bump(1)}>
-          +
-        </button>
-      </div>
-    </div>
   );
 }
