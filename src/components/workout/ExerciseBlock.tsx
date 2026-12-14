@@ -12,7 +12,7 @@ import {
   type TreadmillSnapshot,
 } from "../../lib/progression.ts";
 import type { Exercise, SetMetrics, WorkoutSet } from "../../lib/types.ts";
-import { armLockScreenRest, cancelLockScreenArm } from "../../lib/lock-screen-rest.ts";
+import { primeRestChime } from "../../lib/rest-chime.ts";
 import { chipButton, chipDanger, ConfirmDialog, fieldClass, primaryButton } from "../ui.tsx";
 import { NumberStepper } from "./NumberStepper.tsx";
 import { TreadmillBlock } from "./TreadmillBlock.tsx";
@@ -173,7 +173,7 @@ function StrengthBlock({
     const nextDraft = following && following.kind === "strength" ? draftFrom(following.weight, following.reps) : { weight: "", reps: "" };
     setDraft(nextDraft);
     setAdding(true);
-    armLockScreenRest();
+    primeRestChime();
     let ok = false;
     try {
       ok = await onAdd({ kind: "strength", weight: parsed.weight, reps: parsed.reps });
@@ -181,7 +181,6 @@ function StrengthBlock({
       setAdding(false);
     }
     if (ok) return;
-    cancelLockScreenArm();
     setDraft((current) => current.weight === nextDraft.weight && current.reps === nextDraft.reps ? snapshot : current);
   }
 

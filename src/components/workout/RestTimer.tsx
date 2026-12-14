@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { uk } from "../../i18n/uk.ts";
-import { attachLockScreenRest, notifyRestDone, REST_MS, syncLockScreenRest } from "../../lib/lock-screen-rest.ts";
+import { notifyRestDone, REST_MS } from "../../lib/rest-chime.ts";
 import { chipButton } from "../ui.tsx";
 
 export { REST_MS };
@@ -15,17 +15,10 @@ function formatClock(totalSeconds: number): string {
 export function RestTimer({ until, onClose }: { until: number; onClose: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   const vibratedFor = useRef(0);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(id);
-  }, [until]);
-
-  useEffect(() => attachLockScreenRest(() => onCloseRef.current()), []);
-  useEffect(() => {
-    syncLockScreenRest(until);
   }, [until]);
 
   const remaining = Math.max(0, until - now);

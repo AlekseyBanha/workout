@@ -12,7 +12,6 @@ import { asExercise, asList, asSet, asSetMetrics, asStringRecord, asWorkout, exe
 import { BackButton, ConfirmDialog, dangerOutline, ErrorState, fieldClass, Loading, secondaryButton, useTitle } from "../ui.tsx";
 import { ExerciseBlock } from "./ExerciseBlock.tsx";
 import { ExercisePicker } from "./ExercisePicker.tsx";
-import { cancelLockScreenArm } from "../../lib/lock-screen-rest.ts";
 import { REST_MS, RestTimer } from "./RestTimer.tsx";
 
 const PENDING_KEY = "workout-pending-exercises";
@@ -393,10 +392,7 @@ export function WorkoutEditor({ id }: { id: string }) {
       }
       if (removedRef.current.has(created.id)) return true;
       replaceSets(setsRef.current.filter((set) => set.id !== created.id));
-      if (input.kind === "strength" && restGen.current === generation) {
-        setRestUntil(null);
-        cancelLockScreenArm();
-      }
+      if (input.kind === "strength" && restGen.current === generation) setRestUntil(null);
       setError(uk.workout.saveError);
       return false;
     });
